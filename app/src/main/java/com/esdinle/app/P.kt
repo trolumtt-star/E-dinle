@@ -21,7 +21,7 @@ object P {
     const val SR = 48000
     const val FRAMES = 240                 // 5 ms'lik paket
     const val PAYLOAD = FRAMES * 4         // 16 bit stereo
-    const val HDR = 7                      // 'A' + seq(4) + ses(1) + bayrak(1)
+    const val HDR = 9                      // A + seq(4) + ses(1) + bayrak(1) + yayıncı gecikmesi(2)
     const val PKT_MS = 5
     const val BEACON = "ESDINLE1|"
 

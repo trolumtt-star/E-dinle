@@ -18,7 +18,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.Process
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
@@ -29,11 +28,16 @@ import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Yayıncı: telefonda çalan sesi (TikTok, YouTube, Spotify...) yakalar ve
- * yerel ağdaki dinleyicilere 5 ms'lik sıkıştırılmamış paketlerle UDP üzerinden yollar.
+ * Yayıncı: telefonda çalan sesi (TikTok, YouTube, Spotify...) yakalar ve yerel ağdaki
+ * dinleyicilere 5 ms'lik sıkıştırılmamış paketlerle yollar.
+ *
+ * Eşit mod: bu telefonun normal medya sesi kısılır; yakalanan ses bu telefonun kulaklığına
+ * da uygulama üzerinden, istenen kadar geciktirilerek çalınır. Böylece iki kulaklık tam aynı
+ * anda duyar (video biraz önde kalır).
  */
 @RequiresApi(Build.VERSION_CODES.Q)
 class HostService : Service() {
@@ -45,17 +49,30 @@ class HostService : Service() {
         @Volatile var clientCount = 0
         @Volatile var testMode = false
         @Volatile var calibUntil = 0L
-        val clicking get() = testMode || SystemClock.elapsedRealtime() < calibUntil
         @Volatile var level = 0f
         @Volatile var error: String? = null
+        /** Kullanıcının istediği: eşit mod açık mı */
+        @Volatile var equalMode = false
+        /** Eşit modda bu telefonun sesi (0..1) */
+        @Volatile var equalVolume = -1f
+        /** Eşit modda bu telefonun kendi sesini ne kadar geciktirdiği (ms) */
+        @Volatile var hostDelayMs = 0
+        @Volatile var hostDelayVersion = 0
+        @Volatile var localBufMs = 0
+        val clicking get() = testMode || SystemClock.elapsedRealtime() < calibUntil
     }
 
     @Volatile private var alive = false
+    @Volatile private var applied = false
     private var projection: MediaProjection? = null
     private var sock: DatagramSocket? = null
     private val clients = ConcurrentHashMap<InetSocketAddress, Long>()
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private val local = Player(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    private lateinit var am: AudioManager
+    private var savedMusic = 0
+    private var savedVoice = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -65,6 +82,7 @@ class HostService : Service() {
             this, 1, P.notif(this, "Ses paylaşılıyor"),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         )
+        am = getSystemService(AudioManager::class.java)
         val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33)
             intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
@@ -98,6 +116,7 @@ class HostService : Service() {
         spawn { beaconLoop() }
         spawn { captureLoop() }
         spawn { clickLoop() }
+        spawn { equalLoop() }
         return START_NOT_STICKY
     }
 
@@ -109,7 +128,6 @@ class HostService : Service() {
         t.start()
     }
 
-    /** Dinleyicilerden gelen "buradayım" ve ping mesajları. */
     private fun recvLoop() {
         val s = sock ?: return
         val b = ByteArray(64)
@@ -119,11 +137,17 @@ class HostService : Service() {
             s.receive(p)
             if (p.length < 1) continue
             val addr = InetSocketAddress(p.address, p.port)
+            val now = SystemClock.elapsedRealtime()
             when (b[0]) {
-                'H'.code.toByte() -> clients[addr] = SystemClock.elapsedRealtime()
-                'C'.code.toByte() -> calibUntil = SystemClock.elapsedRealtime() + 11500
+                'H'.code.toByte() -> clients[addr] = now
+                'C'.code.toByte() -> calibUntil = now + 11500
+                'D'.code.toByte() -> if (p.length >= 3) {
+                    hostDelayMs = (((b[1].toInt() and 0xff) shl 8) or (b[2].toInt() and 0xff)).coerceIn(0, 800)
+                    local.lockedMs = local.jitterMs
+                    hostDelayVersion++
+                }
                 'P'.code.toByte() -> {
-                    clients[addr] = SystemClock.elapsedRealtime()
+                    clients[addr] = now
                     b[0] = 'Q'.code.toByte()
                     try { s.send(DatagramPacket(b, p.length, p.address, p.port)) } catch (_: Exception) {}
                 }
@@ -131,7 +155,6 @@ class HostService : Service() {
         }
     }
 
-    /** Dinleyici telefonlar bizi kendiliğinden bulsun diye her saniye anons. */
     private fun beaconLoop() {
         DatagramSocket().use { s ->
             s.broadcast = true
@@ -146,6 +169,55 @@ class HostService : Service() {
                 try { Thread.sleep(1000) } catch (_: InterruptedException) {}
             }
         }
+    }
+
+    /**
+     * Eşit modu açar/kapatır ve ses seviyesini yönetir.
+     * Açıkken normal medya sesi 0'da tutulur; bu telefonun sesi uygulamanın kendi kanalından
+     * (görüşme ses kanalı, Bluetooth'ta normal kulaklık sesine gider) verilir.
+     */
+    private fun equalLoop() {
+        val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        val maxV = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL))
+        while (alive) {
+            if (equalMode && !applied) {
+                savedMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                savedVoice = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                if (equalVolume < 0) equalVolume = savedMusic.toFloat() / maxM
+                setVol(AudioManager.STREAM_MUSIC, 0)
+                local.lockedMs = 0
+                local.start()
+                applied = true
+            }
+            if (applied && equalMode) {
+                // Kullanıcı tuşla sesi açtıysa: onu eşit mod sesine ekle, medya sesini yine 0 yap
+                val m = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (m > 0) {
+                    equalVolume = (equalVolume + m.toFloat() / maxM).coerceIn(0f, 1f)
+                    setVol(AudioManager.STREAM_MUSIC, 0)
+                }
+                val want = maxOf(1, (equalVolume * maxV).roundToInt())
+                if (am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) != want) setVol(AudioManager.STREAM_VOICE_CALL, want)
+                local.extraDelayMs = hostDelayMs
+                localBufMs = local.bufMs
+            }
+            if (!equalMode && applied) restore()
+            try { Thread.sleep(100) } catch (_: InterruptedException) {}
+        }
+    }
+
+    private fun restore() {
+        if (!applied) return
+        applied = false
+        local.stop()
+        val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        val back = if (equalVolume >= 0) (equalVolume * maxM).roundToInt() else savedMusic
+        setVol(AudioManager.STREAM_MUSIC, back)
+        setVol(AudioManager.STREAM_VOICE_CALL, savedVoice)
+    }
+
+    private fun setVol(stream: Int, v: Int) {
+        try { am.setStreamVolume(stream, v, 0) } catch (_: Exception) {}
     }
 
     @SuppressLint("MissingPermission")
@@ -173,8 +245,7 @@ class HostService : Service() {
             rec.release(); stopSelf(); return
         }
 
-        val am = getSystemService(AudioManager::class.java)
-        val maxV = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
         val pkt = ByteArray(P.HDR + P.PAYLOAD)
         var seq = 0
         var n = 0
@@ -190,7 +261,10 @@ class HostService : Service() {
                     off += r
                 }
                 if (!alive) break
-                if (n++ % 20 == 0) vol = am.getStreamVolume(AudioManager.STREAM_MUSIC) * 255 / maxV
+                if (n++ % 20 == 0) {
+                    vol = if (applied) (equalVolume.coerceIn(0f, 1f) * 255).roundToInt()
+                    else am.getStreamVolume(AudioManager.STREAM_MUSIC) * 255 / maxM
+                }
 
                 var peak = 0
                 var i = P.HDR
@@ -201,11 +275,15 @@ class HostService : Service() {
                 }
                 level = peak / 32768f
 
+                if (applied) local.feed(pkt.copyOfRange(P.HDR, P.HDR + P.PAYLOAD))
+
+                val d = hostDelayMs
                 pkt[0] = 'A'.code.toByte()
                 pkt[1] = (seq ushr 24).toByte(); pkt[2] = (seq ushr 16).toByte()
                 pkt[3] = (seq ushr 8).toByte(); pkt[4] = seq.toByte()
                 pkt[5] = vol.toByte()
-                pkt[6] = (if (clicking) 1 else 0).toByte()
+                pkt[6] = ((if (clicking) 1 else 0) or (if (applied) 2 else 0)).toByte()
+                pkt[7] = (d shr 8).toByte(); pkt[8] = d.toByte()
                 seq++
 
                 for (a in clients.keys) {
@@ -220,8 +298,7 @@ class HostService : Service() {
 
     /**
      * Test / otomatik eşitleme tıkları: saniyede bir, 1000 Hz, 30 ms.
-     * Normal bir medya uygulaması gibi çalınır; bu yüzden TikTok sesiyle aynı yoldan
-     * hem bu telefonun kulaklığına gider hem de yakalanıp dinleyiciye yollanır.
+     * Normal bir medya uygulaması gibi çalınır, yani TikTok sesiyle tamamen aynı yoldan gider.
      */
     private fun clickLoop() {
         val chunk = 480
@@ -272,6 +349,7 @@ class HostService : Service() {
     override fun onDestroy() {
         alive = false
         running = false
+        try { if (::am.isInitialized) restore() } catch (_: Exception) {}
         testMode = false
         calibUntil = 0L
         clientCount = 0

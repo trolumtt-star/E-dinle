@@ -21,10 +21,17 @@ Yayıncı telefonda **hotspot** aç, dinleyici ona bağlansın. Ses internete ç
 
 ### Eşitleme
 
+- **Eşit mod** (yayıncıda): Yayıncının kendi sesi de uygulamadan geçer ve diğer kulaklıkla aynı ana kadar bekletilir. Video biraz önde oynar ama iki kulaklık tam aynı anda duyar. Bu modda yayıncının sesi ekrandaki ses ayarından açılıp kısılır.
+
 - **Otomatik eşitle** (dinleyicide): Videoyu durdur, iki kulaklığı da dinleyici telefonun mikrofonuna yakın tut. Yayıncı saniyede bir tık çalar, dinleyici aynı tıkı farklı perdeden çalar. Mikrofon ikisini ayırt edip aradaki farkı milisaniye olarak ölçer ve gecikmeyi kendisi ayarlar. Dinleyicinin kulaklığı daha yavaşsa bunu söyler: yavaş kulaklığı yayıncı telefona bağlayın.
 - **Tık testi**: Yayıncıda aç. İki kulaklıkta da tıklar duyulur. Dinleyicide *Ek gecikme*'yi tıklar üst üste binene kadar ayarla.
 - **Ses dengesi**: Bir kulaklık diğerinden kısık ya da yüksekse dinleyicide ±12 dB ayarla.
 - **Ses seviyesi yayıncıyı takip etsin**: Yayıncı sesi açıp kısınca dinleyici de aynı seviyeye gelir.
+
+## Güncelleme
+
+Uygulamanın altındaki **Güncelle** düğmesi GitHub'daki son sürümü indirip üstüne kurar. Android yalnızca bir onay ister.
+Bunun çalışması için repoda `KEYSTORE_B64` ve `KEYSTORE_PASS` secret'ları olmalı (her sürüm aynı anahtarla imzalansın diye).
 
 ## Bilmen gerekenler
 

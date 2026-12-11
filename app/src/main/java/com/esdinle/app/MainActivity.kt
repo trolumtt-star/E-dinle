@@ -50,6 +50,15 @@ class MainActivity : Activity() {
     private lateinit var calibText: TextView
     private lateinit var calibBtn: Button
     private var seenCalib = 0
+    private lateinit var equalSwitch: Switch
+    private lateinit var equalBox: LinearLayout
+    private lateinit var hostVolLabel: TextView
+    private lateinit var hostVolSeek: SeekBar
+    private lateinit var hostDelayLabel: TextView
+    private lateinit var hostDelaySeek: SeekBar
+    private var seenHostDelay = -1
+    private lateinit var updText: TextView
+    private lateinit var updBtn: Button
     private var pendingCalib = false
     private val ui = Handler(Looper.getMainLooper())
     private var pendingHost = false
@@ -66,6 +75,7 @@ class MainActivity : Activity() {
         ClientService.syncVolume = prefs.getBoolean("sync", true)
         setContentView(build())
         ui.post(tick)
+        Updater.check(this, quiet = true)
     }
 
     override fun onDestroy() {
@@ -150,13 +160,46 @@ class MainActivity : Activity() {
         hostText = text("", 15f, soft)
         hostPanel.addView(hostText)
         testSwitch = Switch(this).apply {
-            text = "Tık testi (gecikmeyi kulakla ayarlamak için)"
+            text = "Tık testi (kulakla kontrol için)"
             setTextColor(Color.WHITE); textSize = 15f
             setPadding(0, dp(10), 0, dp(10))
             setOnCheckedChangeListener { _, on -> HostService.testMode = on }
         }
+        equalSwitch = Switch(this).apply {
+            text = "Eşit mod: iki kulaklık tam aynı"
+            setTextColor(Color.WHITE); textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(10), 0, dp(4))
+            isChecked = HostService.equalMode
+            setOnCheckedChangeListener { _, on ->
+                HostService.equalMode = on
+                prefs.edit().putBoolean("equal", on).apply()
+            }
+        }
+        hostPanel.addView(equalSwitch)
+        hostPanel.addView(text("Açıkken bu telefonun sesi de uygulamadan geçer ve diğer kulaklıkla aynı ana kadar bekletilir. Video sesin biraz önünde oynar ama iki kulaklık aynı anda duyar. Sonra dinleyicide ‘Otomatik eşitle’ye basın.", 13f, soft))
+        equalBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        hostVolLabel = text("", 15f, bold = true)
+        equalBox.addView(hostVolLabel)
+        hostVolSeek = seek(100, 50) { p ->
+            if (HostService.equalMode) HostService.equalVolume = p / 100f
+            hostVolLabel.text = "Ses: %$p"
+        }
+        equalBox.addView(hostVolSeek)
+        hostDelayLabel = text("", 15f, bold = true)
+        equalBox.addView(hostDelayLabel)
+        hostDelaySeek = seek(160, 0) { p ->
+            if (p != HostService.hostDelayMs / 5) {
+                HostService.hostDelayMs = p * 5
+                prefs.edit().putInt("hostDelay", p * 5).apply()
+            }
+            hostDelayLabel.text = "Bu telefonun gecikmesi: ${HostService.hostDelayMs} ms"
+        }
+        equalBox.addView(hostDelaySeek)
+        equalBox.addView(text("Otomatik eşitleme bunu kendisi ayarlar. Eşit modda ses tuşları yerine buradaki ses ayarını kullan.", 13f, soft))
+        hostPanel.addView(equalBox)
         hostPanel.addView(testSwitch)
-        hostPanel.addView(text("Testte iki kulaklıktan da yarım saniyede bir tık gelir, her 4. tık daha ince. Dinleyici telefonda ‘Ek gecikme’yi tıklar üst üste binene kadar ayarla. Test sırasında videoyu durdur.", 13f, soft))
+        hostPanel.addView(text("Testte iki kulaklıktan da saniyede bir tık gelir. Tıklar üst üste biniyorsa eşitsiniz. Test sırasında videoyu durdur.", 13f, soft))
         hostPanel.addView(button("Paylaşımı durdur", Color.WHITE, bg) {
             stopService(Intent(this, HostService::class.java))
             testSwitch.isChecked = false
@@ -212,6 +255,19 @@ class MainActivity : Activity() {
         clientPanel.visibility = View.GONE
         col.addView(clientPanel)
 
+        val upd = panel()
+        upd.addView(text("Sürüm ${Updater.currentName(this)}", 15f, soft))
+        updText = text("", 15f, Color.WHITE)
+        upd.addView(updText)
+        updBtn = button("Güncellemeleri denetle", Color.WHITE, bg) {
+            if (Updater.hasUpdate) Updater.install(this) else Updater.check(this)
+        }
+        upd.addView(updBtn)
+        col.addView(upd)
+
+        HostService.hostDelayMs = prefs.getInt("hostDelay", 0)
+        HostService.equalMode = prefs.getBoolean("equal", false)
+        equalSwitch.isChecked = HostService.equalMode
         labels()
         return ScrollView(this).apply {
             setBackgroundColor(bg)
@@ -237,12 +293,31 @@ class MainActivity : Activity() {
         errText.visibility = if (err != null && !host) View.VISIBLE else View.GONE
         errText.text = err ?: ""
 
+        updText.text = Updater.status
+        updText.visibility = if (Updater.status.isEmpty()) View.GONE else View.VISIBLE
+        updBtn.text = if (Updater.hasUpdate) "Güncelle (${Updater.latestName})" else "Güncellemeleri denetle"
+        updBtn.isEnabled = !Updater.busy
+        updBtn.alpha = if (Updater.busy) 0.5f else 1f
+
         if (host) {
+            equalBox.visibility = if (HostService.equalMode) View.VISIBLE else View.GONE
+            if (HostService.equalVolume >= 0 && !hostVolSeek.isPressed) {
+                val v = (HostService.equalVolume * 100).toInt()
+                if (hostVolSeek.progress != v) hostVolSeek.progress = v
+                hostVolLabel.text = "Ses: %$v"
+            }
+            if (HostService.hostDelayVersion != seenHostDelay) {
+                seenHostDelay = HostService.hostDelayVersion
+                prefs.edit().putInt("hostDelay", HostService.hostDelayMs).apply()
+                hostDelaySeek.progress = HostService.hostDelayMs / 5
+                hostDelayLabel.text = "Bu telefonun gecikmesi: ${HostService.hostDelayMs} ms"
+            }
             val bars = (HostService.level * 20).toInt().coerceIn(0, 20)
             hostText.text =
                 "Bağlı dinleyici: ${HostService.clientCount}\n" +
                 "Bu telefonun IP'si: ${P.ipv4List().joinToString(", ").ifEmpty { "—" }}\n" +
                 "Ses: " + "▮".repeat(bars) + "▯".repeat(20 - bars) +
+                (if (HostService.equalMode) "\nEşit mod açık • bu telefon ${HostService.hostDelayMs} ms bekletiyor" else "") +
                 (if (HostService.clientCount == 0) "\n\nDinleyici telefonda ‘Dinle’ye bas." else "")
         }
         if (client) {
@@ -264,7 +339,8 @@ class MainActivity : Activity() {
                 (if (ClientService.hostIp.isNotEmpty()) "\n${ClientService.hostIp}" else "") +
                 (if (ClientService.status == "Bağlı")
                     "\nGecikme ≈ $total ms  (ağ ${net} ms, tampon ${ClientService.bufMs} ms)" +
-                    "\nPaket kaybı: %${"%.1f".format(ClientService.lossPct)}"
+                    "\nPaket kaybı: %${"%.1f".format(ClientService.lossPct)}" +
+                    (if (ClientService.hostEqual) "\nYayıncıda eşit mod açık" else "\nYayıncıda eşit mod kapalı")
                 else "")
         }
     }

@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// GitHub her derlemede numarayı bir artırır; uygulama içi güncelleme buna bakar.
+val runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+// Sabit imza anahtarı (GitHub secret'tan gelir). Yoksa geçici debug anahtarı kullanılır.
+val ks = file("esdinle.jks")
+val ksPass = System.getenv("KEYSTORE_PASS") ?: ""
+
 android {
     namespace = "com.esdinle.app"
     compileSdk = 34
@@ -11,14 +17,28 @@ android {
         applicationId = "com.esdinle.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = runNumber
+        versionName = "1.0.$runNumber"
+    }
+
+    signingConfigs {
+        if (ks.exists() && ksPass.isNotEmpty()) {
+            create("sabit") {
+                storeFile = ks
+                storePassword = ksPass
+                keyAlias = "esdinle"
+                keyPassword = ksPass
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfigs.findByName("sabit")?.let { signingConfig = it }
+        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("sabit") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
