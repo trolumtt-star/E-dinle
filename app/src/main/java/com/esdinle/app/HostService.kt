@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
@@ -59,6 +60,8 @@ class HostService : Service() {
         @Volatile var hostDelayMs = 0
         @Volatile var hostDelayVersion = 0
         @Volatile var localBufMs = 0
+        /** Eşit modun durumu / hata mesajı (ekranda gösterilir) */
+        @Volatile var equalInfo = ""
         val clicking get() = testMode || SystemClock.elapsedRealtime() < calibUntil
     }
 
@@ -69,7 +72,8 @@ class HostService : Service() {
     private val clients = ConcurrentHashMap<InetSocketAddress, Long>()
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private val local = Player(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    private var local = Player(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    private var localStream = AudioManager.STREAM_VOICE_CALL
     private lateinit var am: AudioManager
     private var savedMusic = 0
     private var savedVoice = 0
@@ -143,7 +147,8 @@ class HostService : Service() {
                 'C'.code.toByte() -> calibUntil = now + 11500
                 'D'.code.toByte() -> if (p.length >= 3) {
                     hostDelayMs = (((b[1].toInt() and 0xff) shl 8) or (b[2].toInt() and 0xff)).coerceIn(0, 800)
-                    local.lockedMs = local.jitterMs
+                    val l = local
+                    l.lockedMs = l.jitterMs
                     hostDelayVersion++
                 }
                 'P'.code.toByte() -> {
@@ -171,37 +176,117 @@ class HostService : Service() {
         }
     }
 
+    /** Bu telefona bağlı kulaklık (Bluetooth ya da kablolu). */
+    private fun headphone(): AudioDeviceInfo? {
+        val want = mutableListOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_HEARING_AID
+        )
+        if (Build.VERSION.SDK_INT >= 31) want.add(0, AudioDeviceInfo.TYPE_BLE_HEADSET)
+        val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        for (t in want) outs.firstOrNull { it.type == t }?.let { return it }
+        return null
+    }
+
+    private fun maxLevel(ms: Long): Float {
+        var m = 0f
+        val end = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < end && alive) {
+            if (level > m) m = level
+            try { Thread.sleep(20) } catch (_: InterruptedException) {}
+        }
+        return m
+    }
+
+    private fun fail(msg: String) {
+        equalInfo = msg
+        equalMode = false
+    }
+
     /**
-     * Eşit modu açar/kapatır ve ses seviyesini yönetir.
-     * Açıkken normal medya sesi 0'da tutulur; bu telefonun sesi uygulamanın kendi kanalından
-     * (görüşme ses kanalı, Bluetooth'ta normal kulaklık sesine gider) verilir.
+     * Eşit modu açar. Sırayla:
+     * 1) Bu telefonun kulaklığına, medya sesinden bağımsız giden bir ses yolu arar ve
+     *    sesin gerçekten kulaklığa gittiğini Android'e sorarak doğrular.
+     * 2) Medya sesini kısar ve yakalamanın hâlâ ses aldığını kontrol eder.
+     * Biri olmazsa sesi eski haline getirir ve nedenini yazar.
      */
+    private fun turnOn(): Boolean {
+        val dev = headphone() ?: run {
+            fail("Eşit mod için bu telefona kulaklık bağlı olmalı."); return false
+        }
+        val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+        savedMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (equalVolume < 0) equalVolume = savedMusic.toFloat() / maxM
+
+        equalInfo = "Kulaklık yolu aranıyor…"
+        val tries = listOf(
+            Triple(AudioAttributes.USAGE_VOICE_COMMUNICATION, AudioManager.STREAM_VOICE_CALL, "görüşme kanalı"),
+            Triple(AudioAttributes.USAGE_ALARM, AudioManager.STREAM_ALARM, "alarm kanalı")
+        )
+        var found: Player? = null
+        var name = ""
+        for ((usage, stream, label) in tries) {
+            val saved = am.getStreamVolume(stream)
+            val maxS = maxOf(1, am.getStreamMaxVolume(stream))
+            setVol(stream, maxOf(1, (equalVolume * maxS).roundToInt()))
+            val p = Player(usage, dev)
+            p.start()
+            var ok = false
+            val end = SystemClock.elapsedRealtime() + 1500
+            while (SystemClock.elapsedRealtime() < end) {
+                if (p.routedType == dev.type) { ok = true; break }
+                try { Thread.sleep(50) } catch (_: InterruptedException) {}
+            }
+            if (ok) { found = p; localStream = stream; savedVoice = saved; name = label; break }
+            p.stop()
+            setVol(stream, saved)
+        }
+        if (found == null) {
+            fail("Bu telefon kulaklığa ikinci bir ses yolu açmıyor, eşit mod bu telefonda çalışmaz. Diğer telefonu yayıncı yapıp orada deneyin.")
+            return false
+        }
+
+        // Medya sesini kıs, yakalama hâlâ ses alıyor mu bak
+        val before = maxLevel(800)
+        setVol(AudioManager.STREAM_MUSIC, 0)
+        local = found
+        local.lockedMs = 0
+        applied = true
+        if (before > 0.02f) {
+            val after = maxLevel(1200)
+            if (after < 0.003f) {
+                restore()
+                fail("Bu telefonda ses kısılınca paylaşılan ses de kesiliyor, eşit mod burada çalışmaz. Diğer telefonu yayıncı yapıp orada deneyin.")
+                return false
+            }
+            equalInfo = "Eşit mod çalışıyor ✓ ($name). Şimdi dinleyicide ‘Otomatik eşitle’ye bas."
+        } else {
+            equalInfo = "Eşit mod açık ($name). Kontrol için bir video oynat: iki kulaklıkta da ses gelmeli."
+        }
+        return true
+    }
+
     private fun equalLoop() {
         val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-        val maxV = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL))
         while (alive) {
             if (equalMode && !applied) {
-                savedMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                savedVoice = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
-                if (equalVolume < 0) equalVolume = savedMusic.toFloat() / maxM
-                setVol(AudioManager.STREAM_MUSIC, 0)
-                local.lockedMs = 0
-                local.start()
-                applied = true
+                if (!turnOn()) { try { Thread.sleep(300) } catch (_: InterruptedException) {}; continue }
             }
             if (applied && equalMode) {
-                // Kullanıcı tuşla sesi açtıysa: onu eşit mod sesine ekle, medya sesini yine 0 yap
+                // Tuşla ses açıldıysa onu eşit mod sesine ekle, medya sesini yine 0 yap
                 val m = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                 if (m > 0) {
                     equalVolume = (equalVolume + m.toFloat() / maxM).coerceIn(0f, 1f)
                     setVol(AudioManager.STREAM_MUSIC, 0)
                 }
-                val want = maxOf(1, (equalVolume * maxV).roundToInt())
-                if (am.getStreamVolume(AudioManager.STREAM_VOICE_CALL) != want) setVol(AudioManager.STREAM_VOICE_CALL, want)
+                val maxS = maxOf(1, am.getStreamMaxVolume(localStream))
+                val want = maxOf(1, (equalVolume * maxS).roundToInt())
+                if (am.getStreamVolume(localStream) != want) setVol(localStream, want)
                 local.extraDelayMs = hostDelayMs
                 localBufMs = local.bufMs
             }
-            if (!equalMode && applied) restore()
+            if (!equalMode && applied) { restore(); if (equalInfo.startsWith("Eşit mod")) equalInfo = "" }
             try { Thread.sleep(100) } catch (_: InterruptedException) {}
         }
     }
@@ -213,7 +298,7 @@ class HostService : Service() {
         val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
         val back = if (equalVolume >= 0) (equalVolume * maxM).roundToInt() else savedMusic
         setVol(AudioManager.STREAM_MUSIC, back)
-        setVol(AudioManager.STREAM_VOICE_CALL, savedVoice)
+        setVol(localStream, savedVoice)
     }
 
     private fun setVol(stream: Int, v: Int) {

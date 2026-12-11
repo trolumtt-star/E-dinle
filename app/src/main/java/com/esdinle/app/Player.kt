@@ -1,6 +1,7 @@
 package com.esdinle.app
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.SystemClock
@@ -13,7 +14,7 @@ import kotlin.math.sin
  * Gelen 5 ms'lik ses paketlerini küçük, kendini ayarlayan bir tamponla çalar.
  * Hem dinleyici (ağdan gelen ses) hem yayıncının eşit modu (kendi sesini geciktirerek çalma) kullanır.
  */
-class Player(private val usage: Int) {
+class Player(private val usage: Int, private val device: AudioDeviceInfo? = null) {
 
     private val q = LinkedBlockingQueue<ByteArray>(400)
     @Volatile var extraDelayMs = 0
@@ -23,6 +24,8 @@ class Player(private val usage: Int) {
     @Volatile var ring = false        // otomatik eşitlemede sesi farklı perdeye kaydır
     @Volatile var bufMs = 0
     @Volatile var lastFeed = 0L
+    /** Sesin gerçekten gittiği cihazın türü (-1: henüz belli değil) */
+    @Volatile var routedType = -1
     @Volatile private var alive = false
 
     fun feed(b: ByteArray) {
@@ -62,7 +65,9 @@ class Player(private val usage: Int) {
             .setTransferMode(AudioTrack.MODE_STREAM)
         if (android.os.Build.VERSION.SDK_INT >= 26) builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         val t = builder.build()
+        if (device != null) t.setPreferredDevice(device)
         t.play()
+        var routeCheck = 0
 
         val silence = ByteArray(P.PAYLOAD)
         val trackMs = t.bufferSizeInFrames * 1000 / P.SR
@@ -78,6 +83,7 @@ class Player(private val usage: Int) {
 
         try {
             while (alive) {
+                if (routeCheck++ % 20 == 0) routedType = t.routedDevice?.type ?: -1
                 val now = SystemClock.elapsedRealtime()
                 val target = maxOf(1, (targetMs() + P.PKT_MS - 1) / P.PKT_MS)
                 val n = q.size

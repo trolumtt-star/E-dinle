@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private var seenCalib = 0
     private lateinit var equalSwitch: Switch
     private lateinit var equalBox: LinearLayout
+    private lateinit var equalInfoText: TextView
     private lateinit var hostVolLabel: TextView
     private lateinit var hostVolSeek: SeekBar
     private lateinit var hostDelayLabel: TextView
@@ -172,11 +173,14 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(4))
             isChecked = HostService.equalMode
             setOnCheckedChangeListener { _, on ->
+                if (on && !HostService.equalMode) HostService.equalInfo = ""
                 HostService.equalMode = on
                 prefs.edit().putBoolean("equal", on).apply()
             }
         }
         hostPanel.addView(equalSwitch)
+        equalInfoText = text("", 15f, Color.WHITE, bold = true)
+        hostPanel.addView(equalInfoText)
         hostPanel.addView(text("Açıkken bu telefonun sesi de uygulamadan geçer ve diğer kulaklıkla aynı ana kadar bekletilir. Video sesin biraz önünde oynar ama iki kulaklık aynı anda duyar. Sonra dinleyicide ‘Otomatik eşitle’ye basın.", 13f, soft))
         equalBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         hostVolLabel = text("", 15f, bold = true)
@@ -300,6 +304,9 @@ class MainActivity : Activity() {
         updBtn.alpha = if (Updater.busy) 0.5f else 1f
 
         if (host) {
+            if (equalSwitch.isChecked != HostService.equalMode) equalSwitch.isChecked = HostService.equalMode
+            equalInfoText.text = HostService.equalInfo
+            equalInfoText.visibility = if (HostService.equalInfo.isEmpty()) View.GONE else View.VISIBLE
             equalBox.visibility = if (HostService.equalMode) View.VISIBLE else View.GONE
             if (HostService.equalVolume >= 0 && !hostVolSeek.isPressed) {
                 val v = (HostService.equalVolume * 100).toInt()
