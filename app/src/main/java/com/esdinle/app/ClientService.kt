@@ -183,7 +183,8 @@ class ClientService : Service() {
                     hostDelayMs = ((b[7].toInt() and 0xff) shl 8) or (b[8].toInt() and 0xff)
 
                     val vol = b[5].toInt() and 0xff
-                    if (syncVolume) {
+                    // Yayıncıdan gelen 0 bu telefonu susturmasın (en az %10)
+                    if (syncVolume && vol >= 26) {
                         if (vol != lastVol) {
                             lastVol = vol
                             try { am.setStreamVolume(AudioManager.STREAM_MUSIC, (vol * maxV + 127) / 255, 0) } catch (_: Exception) {}

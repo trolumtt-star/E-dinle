@@ -201,6 +201,21 @@ class MainActivity : Activity() {
         }
         equalBox.addView(hostDelaySeek)
         equalBox.addView(text("Otomatik eşitleme bunu kendisi ayarlar. Eşit modda ses tuşları yerine buradaki ses ayarını kullan.", 13f, soft))
+        val abs = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+            background = GradientDrawable().apply { setColor(bg); cornerRadius = dp(14).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+        }
+        abs.addView(text("Bu telefonun kulaklığı tamamen sessiz mi?", 16f, bold = true))
+        abs.addView(text(
+            "Kulaklık telefonun medya sesini takip ediyor (mutlak ses). Eşit mod medya sesini 0 yapınca kulaklık da kendini kapatıyor. Bir kereliğine şunu yap:\n\n" +
+            "1. Geliştirici seçeneklerini aç: Ayarlar → Telefon hakkında → (Oppo: Sürüm) ‘Yapım numarası’na, (Redmi: ‘MIUI/HyperOS sürümü’ne) 7 kez dokun.\n" +
+            "2. Aşağıdaki düğmeyle Geliştirici seçeneklerine gir.\n" +
+            "3. ‘Mutlak ses düzeyini devre dışı bırak’ı aç.\n" +
+            "4. Bluetooth'u kapatıp aç, eşit modu tekrar aç.", 14f, soft))
+        abs.addView(button("Geliştirici seçeneklerini aç", Color.WHITE, bg) { openDev() })
+        equalBox.addView(abs)
         hostPanel.addView(equalBox)
         hostPanel.addView(testSwitch)
         hostPanel.addView(text("Testte iki kulaklıktan da saniyede bir tık gelir. Tıklar üst üste biniyorsa eşitsiniz. Test sırasında videoyu durdur.", 13f, soft))
@@ -408,6 +423,15 @@ class MainActivity : Activity() {
             ContextCompat.startForegroundService(this, i)
         } else {
             Toast.makeText(this, "Paylaşım izni verilmedi", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openDev() {
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        } catch (e: Exception) {
+            Toast.makeText(this, "Önce geliştirici seçeneklerini aç (Telefon hakkında → yapım numarasına 7 kez dokun).", Toast.LENGTH_LONG).show()
+            try { startActivity(Intent(android.provider.Settings.ACTION_DEVICE_INFO_SETTINGS)) } catch (_: Exception) {}
         }
     }
 

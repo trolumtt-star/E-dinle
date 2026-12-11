@@ -217,7 +217,7 @@ class HostService : Service() {
         }
         val maxM = maxOf(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
         savedMusic = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (equalVolume < 0) equalVolume = savedMusic.toFloat() / maxM
+        if (equalVolume < 0) equalVolume = maxOf(savedMusic, maxM / 2).toFloat() / maxM
 
         equalInfo = "Kulaklık yolu aranıyor…"
         val tries = listOf(
@@ -260,9 +260,9 @@ class HostService : Service() {
                 fail("Bu telefonda ses kısılınca paylaşılan ses de kesiliyor, eşit mod burada çalışmaz. Diğer telefonu yayıncı yapıp orada deneyin.")
                 return false
             }
-            equalInfo = "Eşit mod çalışıyor ✓ ($name). Şimdi dinleyicide ‘Otomatik eşitle’ye bas."
+            equalInfo = "Eşit mod açık ($name). Bu telefonun kulaklığı sessizse aşağıdaki ‘Mutlak ses’ ayarını yap."
         } else {
-            equalInfo = "Eşit mod açık ($name). Kontrol için bir video oynat: iki kulaklıkta da ses gelmeli."
+            equalInfo = "Eşit mod açık ($name). Bir video oynat: bu telefonun kulaklığı sessizse aşağıdaki ‘Mutlak ses’ ayarını yap."
         }
         return true
     }
@@ -347,8 +347,11 @@ class HostService : Service() {
                 }
                 if (!alive) break
                 if (n++ % 20 == 0) {
-                    vol = if (applied) (equalVolume.coerceIn(0f, 1f) * 255).roundToInt()
-                    else am.getStreamVolume(AudioManager.STREAM_MUSIC) * 255 / maxM
+                    // Eşit modda medya sesi 0'dır; dinleyiciye 0 değil, eşit mod sesi gider
+                    vol = if (applied || equalMode) {
+                        val e = if (equalVolume >= 0) equalVolume else savedMusic.toFloat() / maxM
+                        (e.coerceIn(0f, 1f) * 255).roundToInt()
+                    } else am.getStreamVolume(AudioManager.STREAM_MUSIC) * 255 / maxM
                 }
 
                 var peak = 0
