@@ -46,6 +46,11 @@ class MainActivity : Activity() {
     private lateinit var delayLabel: TextView
     private lateinit var trimLabel: TextView
     private lateinit var testSwitch: Switch
+    private lateinit var delaySeek: SeekBar
+    private lateinit var calibText: TextView
+    private lateinit var calibBtn: Button
+    private var seenCalib = 0
+    private var pendingCalib = false
     private val ui = Handler(Looper.getMainLooper())
     private var pendingHost = false
 
@@ -164,12 +169,22 @@ class MainActivity : Activity() {
         clientText = text("", 16f, Color.WHITE)
         clientPanel.addView(clientText)
 
+        calibBtn = button("Otomatik eşitle", coral, Color.WHITE) { startCalib() }
+        clientPanel.addView(calibBtn)
+        clientPanel.addView(text("Videoyu durdur. İki kulaklığı da (ikisi de takılıyken kulaktan çıkarıp) bu telefonun alt kısmına, mikrofona yakın tut. Telefon 10 saniye dinler, farkı ölçer, ayarı kendisi yapar.", 13f, soft))
+        calibText = text("", 15f, Color.WHITE, bold = true)
+        clientPanel.addView(calibText)
+
         delayLabel = text("", 15f, bold = true)
         clientPanel.addView(delayLabel)
-        clientPanel.addView(seek(60, ClientService.extraDelayMs / 5) { p ->
-            ClientService.extraDelayMs = p * 5
-            prefs.edit().putInt("delay", p * 5).apply(); labels()
-        })
+        delaySeek = seek(100, ClientService.extraDelayMs / 5) { p ->
+            if (p != ClientService.extraDelayMs / 5) {
+                ClientService.extraDelayMs = p * 5
+                prefs.edit().putInt("delay", p * 5).apply()
+            }
+            labels()
+        }
+        clientPanel.addView(delaySeek)
         clientPanel.addView(text("Bu kulaklık yayıncınınkinden önde gidiyorsa artır. 0 = mümkün olan en hızlı.", 13f, soft))
 
         trimLabel = text("", 15f, bold = true)
@@ -231,6 +246,15 @@ class MainActivity : Activity() {
                 (if (HostService.clientCount == 0) "\n\nDinleyici telefonda ‘Dinle’ye bas." else "")
         }
         if (client) {
+            calibBtn.isEnabled = !ClientService.calibrating
+            calibBtn.alpha = if (ClientService.calibrating) 0.5f else 1f
+            calibText.text = ClientService.calibText
+            if (ClientService.calibVersion != seenCalib) {
+                seenCalib = ClientService.calibVersion
+                prefs.edit().putInt("delay", ClientService.extraDelayMs).apply()
+                delaySeek.progress = ClientService.extraDelayMs / 5
+                labels()
+            }
             val rtt = ClientService.rttMs
             val net = if (rtt >= 0) rtt / 2 else 0
             val total = ClientService.bufMs + net
@@ -275,6 +299,12 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
+        if (code == 4 && pendingCalib) {
+            pendingCalib = false
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+                ClientService.calibRequested = true
+            else Toast.makeText(this, "Otomatik eşitleme için mikrofon izni gerekli (10 saniyelik ölçüm, kayıt saklanmaz).", Toast.LENGTH_LONG).show()
+        }
         if (code == 1 && pendingHost) {
             pendingHost = false
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) askProjection()
@@ -299,6 +329,16 @@ class MainActivity : Activity() {
     }
 
     // ---------- dinleyici ----------
+
+    private fun startCalib() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingCalib = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4)
+            return
+        }
+        ClientService.calibText = "Başlıyor…"
+        ClientService.calibRequested = true
+    }
 
     private fun startClient() {
         if (Build.VERSION.SDK_INT >= 33 &&

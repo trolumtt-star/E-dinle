@@ -21,6 +21,7 @@ Yayıncı telefonda **hotspot** aç, dinleyici ona bağlansın. Ses internete ç
 
 ### Eşitleme
 
+- **Otomatik eşitle** (dinleyicide): Videoyu durdur, iki kulaklığı da dinleyici telefonun mikrofonuna yakın tut. Yayıncı saniyede bir tık çalar, dinleyici aynı tıkı farklı perdeden çalar. Mikrofon ikisini ayırt edip aradaki farkı milisaniye olarak ölçer ve gecikmeyi kendisi ayarlar. Dinleyicinin kulaklığı daha yavaşsa bunu söyler: yavaş kulaklığı yayıncı telefona bağlayın.
 - **Tık testi**: Yayıncıda aç. İki kulaklıkta da tıklar duyulur. Dinleyicide *Ek gecikme*'yi tıklar üst üste binene kadar ayarla.
 - **Ses dengesi**: Bir kulaklık diğerinden kısık ya da yüksekse dinleyicide ±12 dB ayarla.
 - **Ses seviyesi yayıncıyı takip etsin**: Yayıncı sesi açıp kısınca dinleyici de aynı seviyeye gelir.

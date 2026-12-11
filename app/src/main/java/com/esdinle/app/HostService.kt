@@ -44,6 +44,8 @@ class HostService : Service() {
         @Volatile var running = false
         @Volatile var clientCount = 0
         @Volatile var testMode = false
+        @Volatile var calibUntil = 0L
+        val clicking get() = testMode || SystemClock.elapsedRealtime() < calibUntil
         @Volatile var level = 0f
         @Volatile var error: String? = null
     }
@@ -95,6 +97,7 @@ class HostService : Service() {
         spawn { recvLoop() }
         spawn { beaconLoop() }
         spawn { captureLoop() }
+        spawn { clickLoop() }
         return START_NOT_STICKY
     }
 
@@ -118,6 +121,7 @@ class HostService : Service() {
             val addr = InetSocketAddress(p.address, p.port)
             when (b[0]) {
                 'H'.code.toByte() -> clients[addr] = SystemClock.elapsedRealtime()
+                'C'.code.toByte() -> calibUntil = SystemClock.elapsedRealtime() + 11500
                 'P'.code.toByte() -> {
                     clients[addr] = SystemClock.elapsedRealtime()
                     b[0] = 'Q'.code.toByte()
@@ -152,7 +156,6 @@ class HostService : Service() {
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
             .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .excludeUid(Process.myUid())
             .build()
         val fmt = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -176,8 +179,6 @@ class HostService : Service() {
         var seq = 0
         var n = 0
         var vol = 255
-        var clickPos = 0L
-        var local: AudioTrack? = null
 
         rec.startRecording()
         try {
@@ -190,14 +191,6 @@ class HostService : Service() {
                 }
                 if (!alive) break
                 if (n++ % 20 == 0) vol = am.getStreamVolume(AudioManager.STREAM_MUSIC) * 255 / maxV
-
-                if (testMode) {
-                    clickPos = fillClicks(pkt, P.HDR, clickPos)
-                    if (local == null) local = localTrack()
-                    local.write(pkt, P.HDR, P.PAYLOAD, AudioTrack.WRITE_NON_BLOCKING)
-                } else if (local != null) {
-                    local.release(); local = null; clickPos = 0
-                }
 
                 var peak = 0
                 var i = P.HDR
@@ -212,7 +205,7 @@ class HostService : Service() {
                 pkt[1] = (seq ushr 24).toByte(); pkt[2] = (seq ushr 16).toByte()
                 pkt[3] = (seq ushr 8).toByte(); pkt[4] = seq.toByte()
                 pkt[5] = vol.toByte()
-                pkt[6] = (if (testMode) 1 else 0).toByte()
+                pkt[6] = (if (clicking) 1 else 0).toByte()
                 seq++
 
                 for (a in clients.keys) {
@@ -222,27 +215,44 @@ class HostService : Service() {
         } finally {
             try { rec.stop() } catch (_: Exception) {}
             rec.release()
-            local?.release()
         }
     }
 
-    /** Test için tık sesi: yarım saniyede bir, her 4. tık daha ince. */
-    private fun fillClicks(buf: ByteArray, off: Int, pos: Long): Long {
-        val len = 1440 // 30 ms
-        for (i in 0 until P.FRAMES) {
-            val t = pos + i
-            val ph = (t % 24000).toInt()
-            val beat = (t / 24000) % 4
-            val f = if (beat == 0L) 1760.0 else 880.0
-            val v = if (ph < len) (sin(2 * PI * f * ph / P.SR) * 0.5 * (1 - ph.toDouble() / len) * 32767).toInt() else 0
-            val o = off + i * 4
-            buf[o] = v.toByte(); buf[o + 1] = (v shr 8).toByte()
-            buf[o + 2] = v.toByte(); buf[o + 3] = (v shr 8).toByte()
+    /**
+     * Test / otomatik eşitleme tıkları: saniyede bir, 1000 Hz, 30 ms.
+     * Normal bir medya uygulaması gibi çalınır; bu yüzden TikTok sesiyle aynı yoldan
+     * hem bu telefonun kulaklığına gider hem de yakalanıp dinleyiciye yollanır.
+     */
+    private fun clickLoop() {
+        val chunk = 480
+        val buf = ByteArray(chunk * 4)
+        var pos = 0L
+        var track: AudioTrack? = null
+        try {
+            while (alive) {
+                if (!clicking) {
+                    track?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
+                    track = null; pos = 0
+                    try { Thread.sleep(50) } catch (_: InterruptedException) {}
+                    continue
+                }
+                val tr = track ?: clickTrack().also { track = it }
+                for (i in 0 until chunk) {
+                    val ph = ((pos + i) % P.SR).toInt()
+                    val v = if (ph < 1440) (sin(2 * PI * 1000.0 * ph / P.SR) * 0.6 * (1 - ph / 1440.0) * 32767).toInt() else 0
+                    val o = i * 4
+                    buf[o] = v.toByte(); buf[o + 1] = (v shr 8).toByte()
+                    buf[o + 2] = v.toByte(); buf[o + 3] = (v shr 8).toByte()
+                }
+                pos += chunk
+                tr.write(buf, 0, buf.size)
+            }
+        } finally {
+            track?.release()
         }
-        return pos + P.FRAMES
     }
 
-    private fun localTrack(): AudioTrack {
+    private fun clickTrack(): AudioTrack {
         val min = AudioTrack.getMinBufferSize(P.SR, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
         return AudioTrack.Builder()
             .setAudioAttributes(
@@ -254,9 +264,8 @@ class HostService : Service() {
                 AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(P.SR).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
             )
-            .setBufferSizeInBytes(maxOf(min, P.PAYLOAD * 4))
+            .setBufferSizeInBytes(maxOf(min, 480 * 4 * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build().apply { play() }
     }
 
@@ -264,6 +273,7 @@ class HostService : Service() {
         alive = false
         running = false
         testMode = false
+        calibUntil = 0L
         clientCount = 0
         level = 0f
         try { sock?.close() } catch (_: Exception) {}
